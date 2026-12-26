@@ -1,7 +1,7 @@
 /*
  * 起点读书 · 福利中心 — 主脚本 v3（cron 定时任务，多账号版）
  * ──────────────────────────────────────────────────────────
- * 流程：
+ * 流程：1.1
  *   1) 读取 QDREADER_COOKIE（多账号 JSON）→ 逐账号执行
  *   2) 每账号：mainPage 拉取任务 → finishWatch 看广告（含惊喜福利）→ 签到 → 抽奖
  *   3) 汇总所有账号结果推送通知
@@ -74,6 +74,16 @@
  *     3) 签名熔断计数改为跨账号共享的 SIGN_STATE.failStreak（原先每账号独立）：
  *        签名网关故障与账号无关，若每账号各自把签名超时再烧一遍，3 账号下保护会失效。
  *        改后网关持续故障时，后续账号的签到/抽奖直接跳过，不再重复超时。
+ *
+ * v3.2 [修正签名字段名校验] 首次运行日志实锤网关返回 keys=sdksign,borgus,tstamp,helios,ibex，
+ *     **没有 qdsign** —— 签名头实际叫 sdksign，v3 注释里「sdksign/qdsign 并列」是误记。
+ *     v3 的校验只认 qdsign，导致每一次签名都被判 incomplete，熔断顺理成章触发、
+ *     两个账号全跳过（真正的网关问题只有第一次超时，其余五次网关响应正常）。
+ *     现改为 sdksign 或 qdsign 任一存在即通过：
+ *        - sdksign：mainPage(GET) 已实测确认；
+ *        - qdsign：可能只在 finishWatch 这类 POST 请求时才出现，尚未验证，两者都认最稳。
+ *     保护机制在这次误判中全部按设计工作：零裸发、29.3 秒干净收尾、
+ *     文案未误报 Cookie 失效 —— 这正是保留 keys 日志的目的。
  */
 
 // ===== 配置区 =====
@@ -167,9 +177,13 @@ function getSignOnce(url, method, dataObj, ctx) {
       if (!d || typeof d !== 'object' || !Object.keys(d).length) {
         console.log('[sign] empty data, body=' + String(data).slice(0, 120)); resolve(null); return;
       }
-      // 大小写无关地确认关键字段存在（网关字段名大小写未经证实）
+      // [v3.2] 大小写无关地确认关键字段存在。
+      // 实测 mainPage(GET) 网关返回 keys=sdksign,borgus,tstamp,helios,ibex —— 没有 qdsign。
+      // 签名头实际叫 sdksign，脚本注释里「sdksign/qdsign 并列」是误记。
+      // qdsign 仍保留：它可能只在 finishWatch 这类 POST 请求时才出现（尚未验证），两个都认最稳。
       const keys = Object.keys(d).map(function (k) { return k.toLowerCase(); });
-      if (keys.indexOf('qdsign') < 0 || keys.indexOf('tstamp') < 0) {
+      const hasSign = keys.indexOf('sdksign') >= 0 || keys.indexOf('qdsign') >= 0;
+      if (!hasSign || keys.indexOf('tstamp') < 0) {
         console.log('[sign] incomplete, keys=' + keys.join(',')); resolve(null); return;
       }
       resolve(d);
